@@ -260,10 +260,11 @@ bool ServoController::Drive(int index, int direction, int speed_percent, int dur
         ApplyPulse(ch, SERVO_CONT_STOP_PULSE_US);
         return true;
     }
-    // direction: +1=顺时针 -1=逆时针；用 SERVO_CONT_CW_SIGN 映射到脉宽方向
+    // direction 是"从各自轮子外侧看的视觉转向"：+1=顺时针 -1=逆时针
+    // 镜像安装必须乘 polarity_[index]，否则左右收到相反脉宽 → 原地转圈
     int offset = SERVO_CONT_SPEED_SPAN_US * speed_percent / 100;
     int pulse  = SERVO_CONT_STOP_PULSE_US +
-                 SERVO_CONT_CW_SIGN * (direction > 0 ? offset : -offset);
+                 polarity_[index] * SERVO_CONT_CW_SIGN * (direction > 0 ? offset : -offset);
     ApplyPulse(ch, pulse);
 
     if (duration_ms > 0) {
@@ -302,12 +303,23 @@ bool ServoController::Move(Motion motion, int speed_percent, int duration_ms) {
     bool ok = Drive(0, left,  left  == 0 ? 0 : speed_percent, duration_ms);
     ok = Drive(1, right, right == 0 ? 0 : speed_percent, duration_ms) && ok;
     motion_ = motion;
-    ESP_LOGI(TAG, "运动 %s: 左=%s(%dus) 右=%s(%dus) 速度=%d%% 时长=%dms",
+    ESP_LOGI(TAG, "运动 %s: 左=%s(%dus) 右=%s(%dus) 极性=%+d/%+d 速度=%d%% 时长=%dms",
              CurrentMotionName(),
              left  > 0 ? "顺时针" : (left  < 0 ? "逆时针" : "不动"), channels_[0].pulse_us,
              right > 0 ? "顺时针" : (right < 0 ? "逆时针" : "不动"), channels_[1].pulse_us,
-             speed_percent, duration_ms);
+             polarity_[0], polarity_[1], speed_percent, duration_ms);
     return ok;
+}
+
+bool ServoController::FlipPolarity() {
+    if (!ready_) return false;
+    for (int i = 0; i < SERVO_COUNT; ++i) polarity_[i] = -polarity_[i];
+    ESP_LOGI(TAG, "极性已翻转: 左=%+d 右=%+d（顺/逆时针整体反向）", polarity_[0], polarity_[1]);
+    return Stop();   // 翻转后先停，避免沿用旧脉宽
+}
+
+int ServoController::Polarity(int index) const {
+    return (index >= 0 && index < SERVO_COUNT) ? polarity_[index] : 0;
 }
 
 const char* ServoController::CurrentMotionName() const {

@@ -71,6 +71,11 @@ public:
     bool Stop() { return Move(Motion::kStop, 0, 0); }
     const char* CurrentMotionName() const;
 
+    // 镜像安装极性：把"视觉转向"翻译成"脉宽方向"。
+    // 若实测整体方向反了（顺/逆时针定义相反），可运行时整体翻转极性，无需重编译。
+    bool FlipPolarity();
+    int Polarity(int index) const;
+
     bool IsReady() const { return ready_; }
 
 private:
@@ -95,6 +100,7 @@ private:
 
     bool ready_ = false;
     Motion motion_ = Motion::kStop;   // 当前运动状态（供日志/状态查询）
+    int polarity_[SERVO_COUNT] = {SERVO_LEFT_POLARITY, SERVO_RIGHT_POLARITY};
     std::deque<Step> queues_[SERVO_COUNT];   // 每舵机独立队列
     std::mutex mutex_;
     TaskHandle_t worker_ = nullptr;

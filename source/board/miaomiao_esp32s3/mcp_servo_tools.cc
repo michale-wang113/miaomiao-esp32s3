@@ -132,6 +132,20 @@ void RegisterServoTools() {
         });
 
     // -------------------------------------------------------------------------
+    // 3.5) 极性翻转：若实测"前进/后退"整体反过来（顺逆时针定义相反），
+    //      说"把电机方向反过来"即可调用，无需重新编译固件
+    // -------------------------------------------------------------------------
+    McpServer::GetInstance().AddTool(
+        "self.servo.polarity",
+        "翻转电机旋转方向（仅当实测前进/后退整体相反、或左右装反时使用）。"
+        "调用后两个电机的极性同时取反并立即停止；日常运动不需要调用。",
+        PropertyList(),
+        [&servo](const PropertyList&) -> ReturnValue {
+            if (!servo.FlipPolarity()) return std::string("电机未就绪");
+            return std::string("电机方向已翻转，请再试一次前进");
+        });
+
+    // -------------------------------------------------------------------------
     // 4) 模式切换：定位模式（角度）↔ 连续转动模式（前进/后退）
     // -------------------------------------------------------------------------
     McpServer::GetInstance().AddTool(
@@ -167,12 +181,13 @@ void RegisterServoTools() {
         [&servo](const PropertyList&) -> ReturnValue {
             char buf[128];
             snprintf(buf, sizeof(buf),
-                     "{\"motion\":\"%s\",\"left_mode\":\"%s\",\"right_mode\":\"%s\"}",
-                     servo.CurrentMotionName(),
+                     "{\"motion\":\"%s\",\"polarity\":[%d,%d],\"left_mode\":\"%s\",\"right_mode\":\"%s\"}",
+                     servo.CurrentMotionName(), servo.Polarity(0), servo.Polarity(1),
                      servo.IsContinuous(0) ? "continuous" : "positional",
                      servo.IsContinuous(1) ? "continuous" : "positional");
             return std::string(buf);
         });
 
-    ESP_LOGI("Servo", "已注册舵机 MCP 工具 (move/spin/set/action/mode/get)，默认连续旋转+开机停止");
+    ESP_LOGI("Servo", "已注册舵机 MCP 工具 (move/spin/polarity/set/action/mode/get)，镜像极性 %+d/%+d+开机停止",
+             SERVO_LEFT_POLARITY, SERVO_RIGHT_POLARITY);
 }
