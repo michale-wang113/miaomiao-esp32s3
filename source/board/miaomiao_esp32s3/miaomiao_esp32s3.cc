@@ -20,7 +20,6 @@
 #include <esp_mac.h>
 #include <esp_heap_caps.h>
 #include <cstdio>
-#include <driver/gpio.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_master.h>
 #include <esp_adc/adc_oneshot.h>
@@ -57,6 +56,12 @@ private:
     int battery_mv_samples_[kBatterySampleCount] = {0};  // 滑动平均滤波（对齐原厂 filtered）
     int battery_mv_idx_ = 0;
     int battery_mv_count_ = 0;
+    // [充电判据] 无 CHRG 硬件检测脚，用电池电压阈值 + 趋势推断插电充电状态
+    static constexpr int kChargeHistCount = 6;      // 每 10 秒记一次，共 60 秒窗口
+    int charge_hist_mv_[kChargeHistCount] = {0};
+    int charge_hist_idx_ = 0;
+    int charge_hist_count_ = 0;
+    int charge_tick_ = 0;
 
     void InitializeCodecI2c() {
         // [已确认] codec 控制口 I2C0：SDA=GPIO1, SCL=GPIO2（JTAG 实测）
@@ -294,19 +299,27 @@ public:
         for (int i = 0; i < battery_mv_count_; i++) sum += battery_mv_samples_[i];
         int stable_mv = static_cast<int>(sum / battery_mv_count_);
         int batt_mv = static_cast<int>(stable_mv * BATTERY_VOLTAGE_RATIO);   // 分压还原电池总电压
-        charging = false;
-        discharging = true;
         level = 100 * (batt_mv - BATTERY_EMPTY_MV) / (BATTERY_FULL_MV - BATTERY_EMPTY_MV);
         if (level < 0) level = 0;
         if (level > 100) level = 100;
-        ESP_LOGI(TAG, "Battery pin=%dmV batt=%dmV level=%d%%", stable_mv, batt_mv, level);
-        // [临时探测] 只读候选 GPIO 电平（不改配置，避免干扰 flash/PSRAM），定位充电检测脚
-        {
-            const int pins[] = {19,20,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38};
-            for (int p : pins) {
-                ESP_LOGI(TAG, "GpioScan GPIO%d=%d", p, gpio_get_level((gpio_num_t)p));
-            }
+        // [充电判据] 每 10 秒记录一次电池电压用于趋势判断
+        if (++charge_tick_ >= 10) {
+            charge_tick_ = 0;
+            charge_hist_mv_[charge_hist_idx_] = batt_mv;
+            charge_hist_idx_ = (charge_hist_idx_ + 1) % kChargeHistCount;
+            if (charge_hist_count_ < kChargeHistCount) charge_hist_count_++;
         }
+        // 实测：插电浮充 batt≈4005mV；拔电放电电压更低且持续下降
+        bool is_charging = (batt_mv >= 3960);
+        if (charge_hist_count_ >= 4) {
+            int oldest = charge_hist_mv_[(charge_hist_idx_ - charge_hist_count_ + kChargeHistCount) % kChargeHistCount];
+            int delta = batt_mv - oldest;
+            if (delta >= 15) is_charging = true;    // 明显上升 = 正在充
+            if (delta <= -12) is_charging = false;  // 明确下降 = 在放电
+        }
+        charging = is_charging;
+        discharging = !is_charging;
+        ESP_LOGI(TAG, "Battery pin=%dmV batt=%dmV level=%d%% charging=%d", stable_mv, batt_mv, level, (int)charging);
         return true;
     }
 };
