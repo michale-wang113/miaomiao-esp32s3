@@ -149,7 +149,8 @@
 // -----------------------------------------------------------------------------
 #define SERVO_CONT_STOP_PULSE_US   1500   // 停止/零速脉宽（开机默认输出，确保重启不乱转）
 #define SERVO_CONT_SPEED_SPAN_US   500    // 全速偏移量（500us≈全速）
-#define SERVO_CONT_CW_SIGN          +1     // 顺时针对应的脉宽方向（+1: >STOP；-1: <STOP）
+#define SERVO_CONT_CW_SIGN          -1     // [2026-12-12 实测翻转] 顺时针对应脉宽方向；用户实测前进/后退整体相反，由 +1 改 -1
+                                           // 两个 SG90 镜像安装（图中标签一正一倒），CW_SIGN 整体翻转后前进/后退/左右转一起校正
 #define SERVO_DEFAULT_CONTINUOUS   true   // 开机默认连续旋转模式（S90 无限位）
 
 // [2026-12-11 关键修正] 两个电机是**镜像安装**的：
