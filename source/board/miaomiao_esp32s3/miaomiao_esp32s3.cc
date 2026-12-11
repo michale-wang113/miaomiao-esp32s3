@@ -20,6 +20,7 @@
 #include <esp_mac.h>
 #include <esp_heap_caps.h>
 #include <cstdio>
+#include <driver/gpio.h>
 #include <driver/i2c_master.h>
 #include <driver/spi_master.h>
 #include <esp_adc/adc_oneshot.h>
@@ -299,6 +300,13 @@ public:
         if (level < 0) level = 0;
         if (level > 100) level = 100;
         ESP_LOGI(TAG, "Battery pin=%dmV batt=%dmV level=%d%%", stable_mv, batt_mv, level);
+        // [临时探测] 只读候选 GPIO 电平（不改配置，避免干扰 flash/PSRAM），定位充电检测脚
+        {
+            const int pins[] = {19,20,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38};
+            for (int p : pins) {
+                ESP_LOGI(TAG, "GpioScan GPIO%d=%d", p, gpio_get_level((gpio_num_t)p));
+            }
+        }
         return true;
     }
 };
