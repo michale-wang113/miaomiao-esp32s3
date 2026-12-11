@@ -167,8 +167,9 @@ private:
         xTaskCreate([](void* arg) {
             auto& servo = ServoController::GetInstance();
             if (servo.Initialize()) {
-                // 开机回中，与原厂"舵机初始化成功"后的行为一致
-                servo.MoveTo(-1, SERVO_CENTER_ANGLE, 600);
+                // [2026-12-11] S90 无角度限制连续旋转电机：
+                // 开机明确停止（1500us），不做角度回中——后者的插值会让电机上电猛转
+                servo.Stop();
             }
             vTaskDelete(nullptr);
         }, "ServoTask", 4096, nullptr, 3, nullptr);

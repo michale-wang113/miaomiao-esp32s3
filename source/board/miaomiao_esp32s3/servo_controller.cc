@@ -43,7 +43,9 @@ bool ServoController::Initialize() {
         ch_cfg.channel    = channels_[i].ledc_channel;
         ch_cfg.intr_type  = LEDC_INTR_DISABLE;
         ch_cfg.timer_sel  = SERVO_LEDC_TIMER;
-        ch_cfg.duty       = 0;
+        // [2026-12-11] S90 连续旋转舵机：开机即输出 1500us 停止脉宽，
+        // 不能用 duty=0（无脉冲会被某些舵机当成失控信号导致上电猛转）
+        ch_cfg.duty       = static_cast<uint32_t>(SERVO_CONT_STOP_PULSE_US * 0.4096f);
         ch_cfg.hpoint     = 0;
         err = ledc_channel_config(&ch_cfg);
         if (err != ESP_OK) {
@@ -51,8 +53,8 @@ bool ServoController::Initialize() {
                      i, channels_[i].gpio, esp_err_to_name(err));
             return false;
         }
-        // 先回到中位，避免上电瞬间猛甩
-        ApplyPulse(channels_[i], AngleToPulse(SERVO_CENTER_ANGLE));
+        // 明确输出停止脉宽（不是"角度回中"——连续旋转舵机没有角度语义）
+        ApplyPulse(channels_[i], SERVO_CONT_STOP_PULSE_US);
         vTaskDelay(pdMS_TO_TICKS(kStaggerMs));
     }
 
@@ -82,8 +84,9 @@ bool ServoController::Initialize() {
     }
 
     ready_ = true;
-    ESP_LOGI(TAG, "舵机初始化成功 (数量=%d, 频率=%dHz, 分辨率=13bit)",
-             SERVO_COUNT, SERVO_LEDC_FREQ_HZ);
+    motion_ = Motion::kStop;
+    ESP_LOGI(TAG, "舵机初始化成功 (数量=%d, 频率=%dHz, 13bit, 默认连续旋转模式, 开机已停止 %dus)",
+             SERVO_COUNT, SERVO_LEDC_FREQ_HZ, SERVO_CONT_STOP_PULSE_US);
     return true;
 }
 
@@ -131,6 +134,12 @@ bool ServoController::MoveTo(int index, int angle, int duration_ms) {
         ESP_LOGW(TAG, "舵机未初始化");
         return false;
     }
+    // [2026-12-11] S90 无限位连续旋转舵机：角度指令会变成"一直转"，
+    // 默认连续模式下直接拒绝，避免误调用导致重启/运行时电机乱转。
+    if (IsContinuous(0) || IsContinuous(1)) {
+        ESP_LOGW(TAG, "连续旋转电机不支持角度指令，请用 self.servo.move (forward/backward/left/right/stop)");
+        return false;
+    }
     angle = std::clamp(angle, SERVO_MIN_ANGLE, SERVO_MAX_ANGLE);
     duration_ms = std::clamp(duration_ms, 0, 10000);
 
@@ -153,6 +162,11 @@ int ServoController::GetAngle(int index) const {
 }
 
 bool ServoController::RunAction(const std::string& name, int speed_percent) {
+    // 连续旋转模式下预设角度动作同样禁用（会变成持续转动）
+    if (IsContinuous(0) || IsContinuous(1)) {
+        ESP_LOGW(TAG, "连续旋转电机不支持角度预设动作，请用 self.servo.move");
+        return false;
+    }
     // speed_percent: 100 = 全速，越小越慢
     speed_percent = std::clamp(speed_percent, 10, 200);
     const int slow = 900 * 100 / speed_percent;   // 基准 900ms
@@ -201,6 +215,12 @@ bool ServoController::RunAction(const std::string& name, int speed_percent) {
 // ---------------------------------------------------------------------------
 bool ServoController::SetContinuous(int index, bool enable) {
     if (index < 0 || index >= SERVO_COUNT || !ready_) return false;
+    // [2026-12-11] 硬件是 S90 无限位连续旋转电机，禁止切回定位模式：
+    // 定位模式的角度插值会给连续舵机发非 1500us 脉宽，导致电机失控长转。
+    if (!enable) {
+        ESP_LOGW(TAG, "本机为无角度限制连续旋转电机，不支持切回定位模式");
+        return false;
+    }
     Channel& ch = channels_[index];
     if (ch.continuous == enable) return true;
     ch.continuous = enable;
@@ -232,20 +252,72 @@ bool ServoController::Drive(int index, int direction, int speed_percent, int dur
         vTaskDelay(pdMS_TO_TICKS(kStepIntervalMs));
     }
 
+    // [2026-12-11] 先取消本通道上一次的自动停止定时器，
+    // 否则新动作会被旧定时器提前停掉（连续指令互相覆盖的隐患）
+    esp_timer_stop(cont_timer_[index]);             // 未启动时 stop 返回错误，无害
+
     if (direction == 0) {
         ApplyPulse(ch, SERVO_CONT_STOP_PULSE_US);
         return true;
     }
-    // 停止脉宽 ± 偏移：>STOP=前进，<STOP=后退
+    // direction: +1=顺时针 -1=逆时针；用 SERVO_CONT_CW_SIGN 映射到脉宽方向
     int offset = SERVO_CONT_SPEED_SPAN_US * speed_percent / 100;
-    int pulse  = SERVO_CONT_STOP_PULSE_US + (direction > 0 ? offset : -offset);
+    int pulse  = SERVO_CONT_STOP_PULSE_US +
+                 SERVO_CONT_CW_SIGN * (direction > 0 ? offset : -offset);
     ApplyPulse(ch, pulse);
 
     if (duration_ms > 0) {
-        esp_timer_stop(cont_timer_[index]);          // 未启动时 stop 返回错误，无害
         esp_timer_start_once(cont_timer_[index], duration_ms * 1000);
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+//  四方向运动表（S90 无限位连续旋转舵机）
+//  规则来自用户实测：
+//    前进 左顺时针 右逆时针 | 后退 左逆时针 右顺时针
+//    右转 左顺时针 右不动   | 左转 左不动   右逆时针
+// ---------------------------------------------------------------------------
+bool ServoController::Move(Motion motion, int speed_percent, int duration_ms) {
+    if (!ready_) return false;
+    if (!IsContinuous(0) || !IsContinuous(1)) {
+        ESP_LOGW(TAG, "电机处于定位模式，无法执行运动指令");
+        return false;
+    }
+    int left = 0, right = 0;
+    switch (motion) {
+        case Motion::kForward:
+            left  = SERVO_MOTION_FORWARD_L;  right = SERVO_MOTION_FORWARD_R;  break;
+        case Motion::kBackward:
+            left  = SERVO_MOTION_BACKWARD_L; right = SERVO_MOTION_BACKWARD_R; break;
+        case Motion::kRight:
+            left  = SERVO_MOTION_RIGHT_L;    right = SERVO_MOTION_RIGHT_R;    break;
+        case Motion::kLeft:
+            left  = SERVO_MOTION_LEFT_L;     right = SERVO_MOTION_LEFT_R;     break;
+        case Motion::kStop:
+        default:
+            left = 0; right = 0; speed_percent = 0; break;
+    }
+    // 不动的一侧速度必须为 0（Drive 内部也会把 speed=0 归零）
+    bool ok = Drive(0, left,  left  == 0 ? 0 : speed_percent, duration_ms);
+    ok = Drive(1, right, right == 0 ? 0 : speed_percent, duration_ms) && ok;
+    motion_ = motion;
+    ESP_LOGI(TAG, "运动 %s: 左=%s(%dus) 右=%s(%dus) 速度=%d%% 时长=%dms",
+             CurrentMotionName(),
+             left  > 0 ? "顺时针" : (left  < 0 ? "逆时针" : "不动"), channels_[0].pulse_us,
+             right > 0 ? "顺时针" : (right < 0 ? "逆时针" : "不动"), channels_[1].pulse_us,
+             speed_percent, duration_ms);
+    return ok;
+}
+
+const char* ServoController::CurrentMotionName() const {
+    switch (motion_) {
+        case Motion::kForward:  return "前进";
+        case Motion::kBackward: return "后退";
+        case Motion::kLeft:     return "左转";
+        case Motion::kRight:    return "右转";
+        default:                return "停止";
+    }
 }
 
 void ServoController::ContStopCallback(void* arg) {

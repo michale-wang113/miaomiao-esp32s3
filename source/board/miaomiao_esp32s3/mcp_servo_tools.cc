@@ -4,12 +4,14 @@
 //  固件现状（逆向确认）：16 个 MCP 工具已在册，无舵机。
 //  本文件补上 5 个工具，注册进 McpServer 后，云端的 LLM 就能自己调用它们。
 //
-//  调用方式（用户说 → LLM 决策 → 工具调用）：
-//    "把头往左转 45 度"            → self.servo.set(index=0, angle=135, duration_ms=500)
-//    "慢慢转，用三秒"              → self.servo.set(index=-1, angle=90, duration_ms=3000)
-//    "点点头"                      → self.servo.action(name="nod", speed=100)
-//    "前进两秒"                    → self.servo.drive(direction=1, duration_ms=2000)  [需改装+切模式]
-//    "现在头转到多少度了"          → self.servo.get()
+//  [2026-12-11] 本设备装的是 S90 无角度限制（360° 连续旋转）电机 ×2，
+//  左右镜像安装作驱动轮，因此**主接口是四方向运动** self.servo.move：
+//    "往前走两秒"   → self.servo.move(action="forward", speed=60, duration_ms=2000)
+//    "后退"         → self.servo.move(action="backward")
+//    "向右转"       → self.servo.move(action="right")
+//    "向左转"       → self.servo.move(action="left")
+//    "停下来"       → self.servo.move(action="stop")
+//  角度类工具（set/action）在连续旋转模式下会被拒绝，避免电机误转。
 // =============================================================================
 
 #include <cstdio>
@@ -30,7 +32,8 @@ void RegisterServoTools() {
     // -------------------------------------------------------------------------
     McpServer::GetInstance().AddTool(
         "self.servo.set",
-        "控制舵机转到指定角度。"
+        "【本设备不适用】本机是无角度限制的连续旋转电机，请用 self.servo.move。"
+        "控制舵机转到指定角度（仅定位模式舵机可用）。"
         "index: 0=左舵机, 1=右舵机, -1=两个一起；"
         "angle: 目标角度 0-180 度（90 为正前方）；"
         "duration_ms: 转动耗时毫秒数，越大转得越慢。"
@@ -55,7 +58,8 @@ void RegisterServoTools() {
     // -------------------------------------------------------------------------
     McpServer::GetInstance().AddTool(
         "self.servo.action",
-        "执行预设舵机动作。name 可选："
+        "【本设备不适用】本机是无角度限制的连续旋转电机，请用 self.servo.move。"
+        "执行预设舵机动作（仅定位模式舵机可用）。name 可选："
         "nod(点头)、shake(摇头)、wave(招手)、happy(开心)、"
         "angry(生气)、sleepy(犯困)、forward(前倾)、backward(后仰)、center(回正)。"
         "speed: 速度百分比，100 为正常，50 为慢速，200 为快速。",
@@ -73,36 +77,57 @@ void RegisterServoTools() {
         });
 
     // -------------------------------------------------------------------------
-    // 3) 连续转动（前进/后退）：需改装舵机（拆限位挡片）后配合 self.servo.mode
-    //    用户说"前进/往前走"→ direction=1；"后退/倒退"→ direction=-1；"停"→ 0
+    // 3) 四方向运动（本设备的核心工具）
+    //    左右电机镜像安装，方向组合由 config.h 的运动表固定：
+    //      前进 左顺右逆 | 后退 左逆右顺 | 右转 左顺右不动 | 左转 左不动右逆
     // -------------------------------------------------------------------------
     McpServer::GetInstance().AddTool(
-        "self.servo.drive",
-        "让舵机连续转动（前进/后退）。仅当舵机处于连续转动模式时有效"
-        "（先用 self.servo.mode 切换，且舵机需物理改装为连续转动）。\n"
-        "index: 0=左舵机, 1=右舵机, -1=两个一起；\n"
-        "direction: 1=前进, -1=后退, 0=停止；\n"
-        "speed: 转速 0-100；\n"
-        "duration_ms: 转动时长毫秒，0 表示一直转到收到停止指令。",
+        "self.servo.move",
+        "让机器人移动。action 可选：forward(前进)、backward(后退)、"
+        "left(左转)、right(右转)、stop(立即停止)。\n"
+        "speed: 速度 0-100，默认 60；\n"
+        "duration_ms: 持续毫秒，0 表示一直走直到收到 stop，默认 2000。\n"
+        "例：'往前走两秒' → action=forward, duration_ms=2000。",
         PropertyList({
-            Property("index",       kPropertyTypeInteger, 0,   -1, 1),
-            Property("direction",   kPropertyTypeInteger, 1,   -1, 1),
+            Property("action",      kPropertyTypeString,  std::string("forward")),
             Property("speed",       kPropertyTypeInteger, 60,  0, 100),
             Property("duration_ms", kPropertyTypeInteger, 2000, 0, 60000),
         }),
         [&servo](const PropertyList& p) -> ReturnValue {
-            int index = p["index"].value<int>();
-            int dir   = p["direction"].value<int>();
+            std::string a = p["action"].value<std::string>();
             int speed = p["speed"].value<int>();
             int ms    = p["duration_ms"].value<int>();
-            if (dir == 0) speed = 0;
-            bool ok = true;
-            if (index == -1) {
-                ok = servo.Drive(0, dir, speed, ms) && servo.Drive(1, dir, speed, ms);
-            } else {
-                ok = servo.Drive(index, dir, speed, ms);
+            using Motion = ServoController::Motion;
+            Motion m;
+            if      (a == "forward"  || a == "前进") m = Motion::kForward;
+            else if (a == "backward" || a == "后退") m = Motion::kBackward;
+            else if (a == "left"     || a == "左转") m = Motion::kLeft;
+            else if (a == "right"    || a == "右转") m = Motion::kRight;
+            else if (a == "stop"     || a == "停止" || a == "停") m = Motion::kStop;
+            else return std::string("未知动作，可用: forward/backward/left/right/stop");
+            if (!servo.Move(m, speed, ms)) {
+                return std::string("电机未就绪或不处于连续旋转模式");
             }
-            if (!ok) return std::string("舵机不在连续转动模式或未就绪");
+            return std::string("正在") + servo.CurrentMotionName();
+        });
+
+    // 兼容旧指令：单电机按顺/逆时针旋转（+1=顺时针 -1=逆时针 0=停）
+    McpServer::GetInstance().AddTool(
+        "self.servo.spin",
+        "单独控制某一个电机旋转（调试用，日常请用 self.servo.move）。"
+        "index: 0=左电机, 1=右电机；direction: 1=顺时针, -1=逆时针, 0=停止；"
+        "speed: 0-100；duration_ms: 0 表示一直转。",
+        PropertyList({
+            Property("index",       kPropertyTypeInteger, 0,   0, 1),
+            Property("direction",   kPropertyTypeInteger, 1,  -1, 1),
+            Property("speed",       kPropertyTypeInteger, 60,  0, 100),
+            Property("duration_ms", kPropertyTypeInteger, 1000, 0, 60000),
+        }),
+        [&servo](const PropertyList& p) -> ReturnValue {
+            if (!servo.Drive(p["index"].value<int>(), p["direction"].value<int>(),
+                             p["speed"].value<int>(), p["duration_ms"].value<int>())) {
+                return std::string("电机未就绪或不处于连续旋转模式");
+            }
             return true;
         });
 
@@ -111,8 +136,9 @@ void RegisterServoTools() {
     // -------------------------------------------------------------------------
     McpServer::GetInstance().AddTool(
         "self.servo.mode",
-        "切换舵机工作模式。continuous=false 为定位模式（转到指定角度，默认）；"
-        "continuous=true 为连续转动模式（前进/后退，需舵机已物理改装）。\n"
+        "切换舵机工作模式（本机 S90 无限位，开机默认已是连续转动模式，一般无需调用）。"
+        "continuous=true 为连续转动模式（配合 self.servo.move 四方向运动）；"
+        "continuous=false 为定位模式（本机不适用）。\n"
         "index: 0=左舵机, 1=右舵机, -1=两个一起。",
         PropertyList({
             Property("index",      kPropertyTypeInteger, 0, -1, 1),
@@ -141,12 +167,12 @@ void RegisterServoTools() {
         [&servo](const PropertyList&) -> ReturnValue {
             char buf[128];
             snprintf(buf, sizeof(buf),
-                     "{\"left\":%d,\"right\":%d,\"left_mode\":\"%s\",\"right_mode\":\"%s\"}",
-                     servo.GetAngle(0), servo.GetAngle(1),
+                     "{\"motion\":\"%s\",\"left_mode\":\"%s\",\"right_mode\":\"%s\"}",
+                     servo.CurrentMotionName(),
                      servo.IsContinuous(0) ? "continuous" : "positional",
                      servo.IsContinuous(1) ? "continuous" : "positional");
             return std::string(buf);
         });
 
-    ESP_LOGI("Servo", "已注册 5 个舵机 MCP 工具 (set/action/drive/mode/get)");
+    ESP_LOGI("Servo", "已注册舵机 MCP 工具 (move/spin/set/action/mode/get)，默认连续旋转+开机停止");
 }

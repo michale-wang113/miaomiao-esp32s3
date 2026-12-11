@@ -138,11 +138,31 @@
 #define SERVO_MAX_ANGLE        180
 #define SERVO_CENTER_ANGLE     90
 
-// 连续转动模式（改装版）：拆掉舵机限位挡片后，脉宽语义变为
-//   1500us=停止，偏移越大转速越快，<1500us=反转(后退) >1500us=正转(前进)
-// 运行时可用 self.servo.mode 工具逐个切换，无需重刷固件
-#define SERVO_CONT_STOP_PULSE_US   1500   // 停止/零速脉宽（需实测微调）
+// -----------------------------------------------------------------------------
+// [2026-12-11 定版] 本机装的是 S90 无角度限制（360° 连续旋转）电机 ×2，
+// 因此**默认就是连续旋转模式**，绝不能再用 0-180° 角度语义驱动。
+//   1500us = 停止（不动）
+//   >1500us = 顺时针 CW（SERVO_CONT_CW_SIGN=+1 时）
+//   <1500us = 逆时针 CCW
+//   偏离 1500us 越多转得越快
+// 若实测顺/逆时针与预期相反，只需把 SERVO_CONT_CW_SIGN 改成 -1，无需改方向表。
+// -----------------------------------------------------------------------------
+#define SERVO_CONT_STOP_PULSE_US   1500   // 停止/零速脉宽（开机默认输出，确保重启不乱转）
 #define SERVO_CONT_SPEED_SPAN_US   500    // 全速偏移量（500us≈全速）
+#define SERVO_CONT_CW_SIGN          +1     // 顺时针对应的脉宽方向（+1: >STOP；-1: <STOP）
+#define SERVO_DEFAULT_CONTINUOUS   true   // 开机默认连续旋转模式（S90 无限位）
+
+// 四方向运动表：[左电机, 右电机]，+1=顺时针 -1=逆时针 0=不动
+//   前进：左顺时针 右逆时针      后退：左逆时针 右顺时针
+//   右转：左顺时针 右不动        左转：左不动 右逆时针
+#define SERVO_MOTION_FORWARD_L   +1
+#define SERVO_MOTION_FORWARD_R   -1
+#define SERVO_MOTION_BACKWARD_L  -1
+#define SERVO_MOTION_BACKWARD_R  +1
+#define SERVO_MOTION_RIGHT_L     +1
+#define SERVO_MOTION_RIGHT_R      0
+#define SERVO_MOTION_LEFT_L       0
+#define SERVO_MOTION_LEFT_R      -1
 
 // -----------------------------------------------------------------------------
 // 按键与电池

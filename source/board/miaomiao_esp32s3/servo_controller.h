@@ -33,7 +33,7 @@ public:
         int current_angle;    // 当前角度（度）
         int target_angle;     // 目标角度
         int pulse_us;         // 当前脉宽
-        bool continuous = false;  // true=连续转动模式（改装舵机当轮子用）
+        bool continuous = SERVO_DEFAULT_CONTINUOUS;  // S90 无限位，开机默认连续旋转
     };
 
     static ServoController& GetInstance() {
@@ -60,9 +60,16 @@ public:
     bool SetContinuous(int index, bool enable);
     bool IsContinuous(int index) const { return (index >= 0 && index < SERVO_COUNT) && channels_[index].continuous; }
 
-    // 连续转动：direction 1=前进 -1=后退 0=立即停止
+    // 单电机旋转：direction +1=顺时针 -1=逆时针 0=立即停止
     // speed_percent 0-100（0 亦即停止）；duration_ms 后自动停止（=0 则一直转）
     bool Drive(int index, int direction, int speed_percent, int duration_ms);
+
+    // ---- 四方向运动（S90 无限位连续旋转舵机的主接口）----
+    enum class Motion { kStop, kForward, kBackward, kLeft, kRight };
+    // 按 config.h 的运动表同时驱动左右电机；速度 0-100，duration_ms=0 表示一直走
+    bool Move(Motion motion, int speed_percent, int duration_ms);
+    bool Stop() { return Move(Motion::kStop, 0, 0); }
+    const char* CurrentMotionName() const;
 
     bool IsReady() const { return ready_; }
 
@@ -87,6 +94,7 @@ private:
     };
 
     bool ready_ = false;
+    Motion motion_ = Motion::kStop;   // 当前运动状态（供日志/状态查询）
     std::deque<Step> queues_[SERVO_COUNT];   // 每舵机独立队列
     std::mutex mutex_;
     TaskHandle_t worker_ = nullptr;
