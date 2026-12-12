@@ -151,10 +151,12 @@
 #define SERVO_CONT_SPEED_SPAN_US   500    // 全速偏移量（500us≈全速）
 #define SERVO_CONT_CW_SIGN          +1     // [2026-12-12 用户实测定版] 高脉宽(1800)=逆时针=前进方向
 // 用户实测最终规则（2026-12-18 口述，直接固化）：
-//   前进 = 左逆时针 + 右逆时针  → 1800/1800（左右同脉宽，镜像下两轮同向滚）
-//   后退 = 左顺时针 + 右顺时针  → 1200/1200
-//   右转 = 左逆时针 + 右不动    → 1800/1500
-//   左转 = 左不动 + 右逆时针    → 1500/1800
+// [2026-12-12 18:45 用户重新实测·按字面照刷] 观察角度=从车顶往下看：
+//   前进 = 左逆时针 + 右顺时针  → 1800/1200
+//   后退 = 左顺时针 + 右逆时针  → 1200/1800
+//   左转 = 左顺时针 + 右顺时针  → 1200/1200
+//   右转 = 左逆时针 + 右逆时针  → 1800/1800
+// （逆=高脉宽1800，顺=低脉宽1200；左右各自独立按字面翻译）
                                            // 两个 SG90 镜像安装（图中标签一正一倒），CW_SIGN 整体翻转后前进/后退/左右转一起校正
 #define SERVO_DEFAULT_CONTINUOUS   true   // 开机默认连续旋转模式（S90 无限位）
 
@@ -172,13 +174,13 @@
 //   前进：左顺时针 右逆时针      后退：左逆时针 右顺时针
 //   右转：左顺时针 右不动        左转：左不动 右逆时针
 #define SERVO_MOTION_FORWARD_L   +1
-#define SERVO_MOTION_FORWARD_R   -1
+#define SERVO_MOTION_FORWARD_R   +1
 #define SERVO_MOTION_BACKWARD_L  -1
-#define SERVO_MOTION_BACKWARD_R  +1
+#define SERVO_MOTION_BACKWARD_R  -1
 #define SERVO_MOTION_RIGHT_L     +1
-#define SERVO_MOTION_RIGHT_R      0
-#define SERVO_MOTION_LEFT_L       0
-#define SERVO_MOTION_LEFT_R      -1
+#define SERVO_MOTION_RIGHT_R     -1
+#define SERVO_MOTION_LEFT_L      -1
+#define SERVO_MOTION_LEFT_R      +1
 
 // -----------------------------------------------------------------------------
 // 按键与电池
